@@ -166,7 +166,109 @@
     return false;
   }
 
-  function handleAd() {
+  function getMainVideo() {
+    return document.querySelector('#movie_player video.html5-main-video')
+      || document.querySelector('#movie_player video')
+      || document.querySelector('video.html5-main-video');
+  }
+
+  function bufferedAhead(v) {
+    const t = v.currentTime || 0;
+    try {
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= t + 0.25 && v.buffered.end(i) > t) {
+          return v.buffered.end(i) - t;
+        }
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  function hasEnoughToPlay(v) {
+    if (!v) return false;
+    if (v.readyState >= 3) return true; // HAVE_FUTURE_DATA: enough to start
+    return bufferedAhead(v) >= 1;
+  }
+
+  function isUserPaused() {
+    const p = document.querySelector('.html5-video-player');
+    return !!(p && p.classList.contains('paused-mode'));
+  }
+
+  function isTryingToPlay() {
+    const p = document.querySelector('.html5-video-player');
+    if (!p) return false;
+    if (p.classList.contains('ended-mode') || p.classList.contains('unstarted-mode')) return false;
+    return p.classList.contains('playing-mode') || p.classList.contains('buffering-mode');
+  }
+
+  // Fake-buffer / anti-adblock: media is cached enough to start, but playback
+  // does not actually move. Reload only on that stall — not while the cache is
+  // still filling (a real network buffer).
+  const CACHED_PLAY_GRACE = 500;
+  const CACHED_PLAY_GRACE_RESUMED = 4000;
+  const TAB_WAKE_GRACE = 4000;
+  let cacheStallArmed = false;
+  let cacheStallSince = 0;
+  let cacheStallTime = 0;
+  let cacheStallGrace = CACHED_PLAY_GRACE;
+  let tabWakeUntil = 0;
+
+  function resetCacheStall() {
+    cacheStallArmed = false;
+    cacheStallSince = 0;
+  }
+
+  function markTabWake(why) {
+    tabWakeUntil = Date.now() + TAB_WAKE_GRACE;
+    resetCacheStall();
+    LOG('Wake grace', TAB_WAKE_GRACE, 'ms —', why);
+  }
+
+  function recentlyWoke() {
+    return Date.now() < tabWakeUntil;
+  }
+
+  function isResumedPlayback(v) {
+    if (lastKnownTime > 1) return true;
+    if (v && v.currentTime > 1) return true;
+    try {
+      const tParam = new URLSearchParams(location.search).get('t');
+      if (tParam && parseInt(tParam, 10) > 1) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function checkCachedButNotPlaying() {
+    if (reloadPending || recentlyReloaded() || recentlyWoke()) { resetCacheStall(); return; }
+    if (document.visibilityState !== 'visible') { resetCacheStall(); return; }
+    if (isAdPlaying()) { resetCacheStall(); return; }
+    if (isUserPaused() || !isTryingToPlay()) { resetCacheStall(); return; }
+
+    const v = getMainVideo();
+    if (!v || !hasEnoughToPlay(v)) { resetCacheStall(); return; }
+
+    if (!cacheStallArmed) {
+      cacheStallArmed = true;
+      cacheStallSince = Date.now();
+      cacheStallTime = v.currentTime;
+      cacheStallGrace = isResumedPlayback(v) ? CACHED_PLAY_GRACE_RESUMED : CACHED_PLAY_GRACE;
+      return;
+    }
+
+    if (v.currentTime > cacheStallTime + 0.05) {
+      resetCacheStall();
+      return;
+    }
+
+    if (Date.now() - cacheStallSince >= cacheStallGrace) {
+      LOG('Video cached but not playing after', cacheStallGrace, 'ms — forcing reload');
+      resetCacheStall();
+      handleAd('cached_not_playing');
+    }
+  }
+
+  function handleAd(trigger) {
     if (reloadPending) return;
     if (recentlyReloaded()) return;
     const now = Date.now();
@@ -174,7 +276,12 @@
     lastAdCheck = now;
 
     const adInfo = captureAdInfo();
-    LOG('Ad detected!', adInfo.advertiser, 'videoTime:', adInfo.videoTime);
+    adInfo.trigger = trigger || 'ad';
+    if (adInfo.trigger === 'cached_not_playing') {
+      LOG('Cached but not playing', 'videoTime:', adInfo.videoTime);
+    } else {
+      LOG('Ad detected!', adInfo.advertiser, 'videoTime:', adInfo.videoTime);
+    }
 
     let t = adInfo.videoTime;
     const vid = adInfo.videoId;
@@ -213,7 +320,10 @@
         reloadPending = false;
         reloadCount = 0;
         try { sessionStorage.setItem('yt-ad-reloader-reloadts', String(Date.now())); } catch (e) {}
-        setTimeout(() => { if (!isAdPlaying()) handleAd(); }, 1000);
+        markTabWake('tab-switch escape');
+        setTimeout(() => {
+          if (isAdPlaying()) handleAd('ad');
+        }, 1000);
       }); } catch (e) {
         LOG('sendMessage error:', e);
         reloadPending = false;
@@ -239,14 +349,22 @@
     if (!isAdPlaying()) reloadCount = 0;
   }, 2000);
 
-  // When the tab regains focus after being backgrounded, reset the reload
-  // counter and re-evaluate.
+  // When the tab regains focus after being backgrounded / hibernated, reset
+  // the reload counter and re-evaluate ads only. Cached-not-playing must wait
+  // for the decoder to wake; a full buffer with a frozen playhead is normal
+  // for a few seconds after tab restore.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       reloadCount = 0;
-      LOG('Tab visible again — reset reload counter');
-      setTimeout(() => { if (!isAdPlaying()) handleAd(); }, 500);
+      markTabWake('tab visible');
+      setTimeout(() => {
+        if (isAdPlaying()) handleAd('ad');
+      }, 500);
     }
+  });
+
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted || document.wasDiscarded) markTabWake('bfcache/discard restore');
   });
 
   // ---- Post-reload: seek to saved time ----
@@ -309,18 +427,21 @@
 
   // ---- Main loop ----
   function init() {
+    if (document.wasDiscarded) markTabWake('discarded-tab restore');
     restoreAfterReload();
 
     const observer = new MutationObserver(() => {
-      if (isAdPlaying()) handleAd();
+      if (isAdPlaying()) handleAd('ad');
+      else checkCachedButNotPlaying();
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
     setInterval(() => {
-      if (isAdPlaying()) handleAd();
+      if (isAdPlaying()) handleAd('ad');
+      else checkCachedButNotPlaying();
     }, CHECK_INTERVAL);
 
-    LOG('Initialized. Watching for ads...');
+    LOG('Initialized. Watching for ads and cached-but-not-playing stalls...');
   }
 
   if (document.readyState === 'loading') {

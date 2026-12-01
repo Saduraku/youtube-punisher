@@ -1,12 +1,15 @@
 # 🎯 YouTube Ad Punisher
 
-> **Auto-reloads YouTube pages when an ad plays — preserving your playback position. Punish the ads.**
+> **Auto-reloads YouTube pages when an ad plays — preserving your playback position. Punish the ads. Also punishes false buffering**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Chrome Extension](https://img.shields.io/badge/Chrome-Extension-blue.svg)](https://chrome.google.com/webstore)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-green.svg)](https://developer.chrome.com/docs/extensions/mv3/)
 
 ---
+## The fork
+
+This is a minimal fork of https://github.com/antonpictures/youtube-punisher which also punishes the fake buffering youtube does when it detects you have an adblocker running. This buffer punishment only forces a reload when it detects a fake buffer occuring; as a result videos which do not have the fake buffer issue are not affected, and videos which do have this issue are almost immediately fixed. Please direct most of your attention to the aforementioned repo
 
 ## The Problem
 
