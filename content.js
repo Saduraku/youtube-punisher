@@ -28,8 +28,10 @@
     }
     const vid = new URLSearchParams(location.search).get('v');
     if (vid && vid !== lastKnownVid) {
+      const switchedVideo = lastKnownVid !== null;
       lastKnownVid = vid;
       lastKnownTime = 0;   // never carry a position across videos
+      if (switchedVideo) startBufferWatch('new video');
     }
   }, 500);
 
@@ -202,12 +204,14 @@
     return p.classList.contains('playing-mode') || p.classList.contains('buffering-mode');
   }
 
-  // Fake-buffer / anti-adblock: media is cached enough to start, but playback
-  // does not actually move. Reload only on that stall — not while the cache is
-  // still filling (a real network buffer).
+  // Fake-buffer / anti-adblock: only while a watch page is first loading or
+  // just visited. Once playback is confirmed, this check is off — seeking,
+  // arrow keys, and mid-video buffers must not trigger it. Ad detection stays
+  // on for the whole session.
   const CACHED_PLAY_GRACE = 500;
   const CACHED_PLAY_GRACE_RESUMED = 4000;
   const TAB_WAKE_GRACE = 4000;
+  let bufferWatchActive = false;
   let cacheStallArmed = false;
   let cacheStallSince = 0;
   let cacheStallTime = 0;
@@ -217,6 +221,19 @@
   function resetCacheStall() {
     cacheStallArmed = false;
     cacheStallSince = 0;
+  }
+
+  function startBufferWatch(why) {
+    bufferWatchActive = true;
+    resetCacheStall();
+    LOG('Buffer watch on —', why);
+  }
+
+  function stopBufferWatch(why) {
+    if (!bufferWatchActive && !cacheStallArmed) return;
+    bufferWatchActive = false;
+    resetCacheStall();
+    LOG('Buffer watch off —', why);
   }
 
   function markTabWake(why) {
@@ -240,6 +257,7 @@
   }
 
   function checkCachedButNotPlaying() {
+    if (!bufferWatchActive) return;
     if (reloadPending || recentlyReloaded() || recentlyWoke()) { resetCacheStall(); return; }
     if (document.visibilityState !== 'visible') { resetCacheStall(); return; }
     if (isAdPlaying()) { resetCacheStall(); return; }
@@ -257,13 +275,13 @@
     }
 
     if (v.currentTime > cacheStallTime + 0.05) {
-      resetCacheStall();
+      stopBufferWatch('playback confirmed');
       return;
     }
 
     if (Date.now() - cacheStallSince >= cacheStallGrace) {
       LOG('Video cached but not playing after', cacheStallGrace, 'ms — forcing reload');
-      resetCacheStall();
+      stopBufferWatch('reload');
       handleAd('cached_not_playing');
     }
   }
@@ -357,6 +375,7 @@
     if (document.visibilityState === 'visible') {
       reloadCount = 0;
       markTabWake('tab visible');
+      startBufferWatch('page visit');
       setTimeout(() => {
         if (isAdPlaying()) handleAd('ad');
       }, 500);
@@ -364,7 +383,18 @@
   });
 
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted || document.wasDiscarded) markTabWake('bfcache/discard restore');
+    if (e.persisted || document.wasDiscarded) {
+      markTabWake('bfcache/discard restore');
+      startBufferWatch('pageshow restore');
+    }
+  });
+
+  document.addEventListener('yt-navigate-finish', () => {
+    startBufferWatch('yt-navigate-finish');
+  });
+
+  window.addEventListener('popstate', () => {
+    startBufferWatch('popstate');
   });
 
   // ---- Post-reload: seek to saved time ----
@@ -428,6 +458,7 @@
   // ---- Main loop ----
   function init() {
     if (document.wasDiscarded) markTabWake('discarded-tab restore');
+    startBufferWatch('page load');
     restoreAfterReload();
 
     const observer = new MutationObserver(() => {
