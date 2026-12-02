@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "🎯 YouTube Ad Punisher",
+  "name": "Disable Youtube Fake Buffer",
   "version": "1.8.2",
-  "description": "Auto-reloads YouTube pages when an ad plays, preserving your playback position. Punish the ads.",
+  "description": "Auto-reloads YouTube pages when an ad or fake buffer plays, preserving your playback position. Punish the ads.",
   "permissions": [
     "storage",
     "tabs"
@@ -14,7 +14,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "🎯 YouTube Ad Punisher — Ad History",
+    "default_title": "Disable Youtube Fake Buffer",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
