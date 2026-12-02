@@ -2,10 +2,9 @@
   "manifest_version": 3,
   "name": "Disable Youtube Fake Buffer",
   "version": "1.8.2",
-  "description": "Auto-reloads YouTube pages when an ad or fake buffer plays, preserving your playback position. Punish the ads.",
+  "description": "Reloads YouTube when a fake buffer is cached but playback never starts, preserving your position.",
   "permissions": [
-    "storage",
-    "tabs"
+    "storage"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",

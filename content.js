@@ -1,23 +1,27 @@
-// YouTube Ad Reloader — content script with ad history tracking
+// Fake-buffer reload — content script
 (function () {
   'use strict';
 
-  const LOG = (...a) => console.log('[YT-AdReloader]', ...a);
+  const LOG = (...a) => console.log('[YT-BufferReload]', ...a);
   const MAX_HISTORY = 1000;
+  const CHECK_INTERVAL = 150;
+  const RELOAD_COOLDOWN = 1200;
+  const MAX_RELOADS = 3;
+  const POST_RELOAD_GRACE = 2500;
+  const CACHED_PLAY_GRACE = 500;
+  const CACHED_PLAY_GRACE_RESUMED = 4000;
+  const TAB_WAKE_GRACE = 4000;
 
-  // ---- Ad detection ----
+  // Used only so we don't record ad-video time as the content timestamp.
   function isAdPlaying() {
     const player = document.querySelector('.html5-video-player');
     if (!player) return false;
     if (player.classList.contains('ad-showing')) return true;
     const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
     if (skipBtn && skipBtn.offsetParent !== null) return true;
-    const adOverlay = document.querySelector('.ytp-ad-overlay-container .ytp-ad-text, .ytp-ad-player-overlay, .ytp-ad-preview-container');
-    if (adOverlay && adOverlay.offsetParent !== null) return true;
     return false;
   }
 
-  // ---- Track last known content time ----
   let lastKnownTime = 0;
   let lastKnownVid = null;
   setInterval(() => {
@@ -30,7 +34,7 @@
     if (vid && vid !== lastKnownVid) {
       const switchedVideo = lastKnownVid !== null;
       lastKnownVid = vid;
-      lastKnownTime = 0;   // never carry a position across videos
+      lastKnownTime = 0;
       if (switchedVideo) startBufferWatch('new video');
     }
   }, 500);
@@ -43,122 +47,46 @@
     }
   }).observe(document.body, { childList: true, subtree: true, attributes: true });
 
-  // ---- Capture ad metadata ----
-  function captureAdInfo() {
-    const info = {
+  function capturePosition() {
+    let contentTime = lastKnownTime > 0 ? lastKnownTime : null;
+    try {
+      const player = document.querySelector('#movie_player');
+      if (player && typeof player.getCurrentTime === 'function') {
+        const t = player.getCurrentTime();
+        if (t > 0 && isFinite(t)) contentTime = Math.floor(t);
+      }
+    } catch (e) {}
+    const v0 = document.querySelector('video');
+    if (contentTime === null && v0 && v0.currentTime > 0) contentTime = Math.floor(v0.currentTime);
+    if (contentTime !== null && v0 && v0.duration && isFinite(v0.duration) && contentTime > v0.duration - 10) {
+      contentTime = 0;
+    }
+    return {
       ts: Date.now(),
       pageUrl: location.href,
       videoId: new URLSearchParams(location.search).get('v') || null,
       videoTitle: document.title.replace(' - YouTube', '').trim(),
-      videoTime: null,
-      adVideoSrc: null,
-      advertiser: null,
-      adDuration: null,
-      skipAvailable: false,
-      skipButtonText: null,
+      videoTime: contentTime,
+      trigger: 'cached_not_playing',
     };
-
-    let contentTime = null;
-    if (isAdPlaying()) {
-      if (lastKnownTime > 0) contentTime = lastKnownTime;
-    } else {
-      try {
-        const player = document.querySelector('#movie_player');
-        if (player && typeof player.getCurrentTime === 'function') {
-          const t = player.getCurrentTime();
-          if (t > 0 && isFinite(t)) contentTime = Math.floor(t);
-        }
-      } catch (e) {}
-      if (contentTime === null && lastKnownTime > 0) contentTime = lastKnownTime;
-      const v0 = document.querySelector('video');
-      if (contentTime === null && v0 && v0.currentTime > 0) contentTime = Math.floor(v0.currentTime);
-      // Never save a timestamp at the very end — seeking there looks like a bug.
-      if (contentTime !== null && v0 && v0.duration && isFinite(v0.duration) && contentTime > v0.duration - 10) {
-        contentTime = 0;
-      }
-    }
-
-    const v = document.querySelector('video');
-    if (v) {
-      info.videoTime = contentTime;
-      info.adVideoSrc = v.src || v.currentSrc || null;
-      info.adDuration = v.duration && isFinite(v.duration) ? Math.floor(v.duration) : null;
-    }
-
-    const advSelectors = [
-      '.ytp-ad-player-overlay-layout__advertiser',
-      '.ytp-ad-text',
-      '.ytp-ad-preview-text',
-      '.ytp-ad-simple-ad-badge',
-      '[class*="advertiser"]',
-    ];
-    for (const sel of advSelectors) {
-      const el = document.querySelector(sel);
-      if (el && el.textContent.trim()) {
-        info.advertiser = el.textContent.trim().slice(0, 100);
-        break;
-      }
-    }
-
-    const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-    if (skipBtn) {
-      info.skipAvailable = true;
-      info.skipButtonText = skipBtn.textContent.trim().slice(0, 50);
-    }
-
-    if (info.adVideoSrc) {
-      try {
-        const u = new URL(info.adVideoSrc);
-        info.adId = u.searchParams.get('adurl') || u.searchParams.get('adid') || u.searchParams.get('id') || null;
-        if (!info.adId) {
-          const m = info.adVideoSrc.match(/\/([^/]+)\.mp4/);
-          if (m) info.adId = m[1].slice(0, 40);
-        }
-      } catch (e) {}
-    }
-
-    try {
-      const pr = window.ytInitialPlayerResponse;
-      if (pr && pr.adPlacements) {
-        const ad = pr.adPlacements[0];
-        if (ad) {
-          info.adPlacementType = ad.adPlacementConfig?.adPlacementConfigType || null;
-          const renderer = ad?.renderer?.companions?.[0] || ad?.renderer;
-          if (renderer) {
-            info.adTitle = renderer?.title || renderer?.headline || null;
-          }
-        }
-      }
-    } catch (e) {}
-
-    return info;
   }
 
-  // ---- Save to history ----
-  function saveAdEvent(event) {
+  function saveEvent(event) {
     try {
       chrome.storage.local.get('ad_history', (data) => {
         const history = data.ad_history || [];
         history.unshift(event);
         if (history.length > MAX_HISTORY) history.length = MAX_HISTORY;
-        chrome.storage.local.set({ ad_history: history }, () => {
-          LOG('Saved ad event. Total:', history.length);
-        });
+        chrome.storage.local.set({ ad_history: history });
       });
     } catch (e) {
       LOG('Storage error:', e);
     }
   }
 
-  // ---- Reload with timestamp preservation ----
   let reloadPending = false;
-  let lastAdCheck = 0;
-  const CHECK_INTERVAL = 150;
-  const RELOAD_COOLDOWN = 1200;
-  const MAX_RELOADS = 3;
+  let lastReloadCheck = 0;
   let reloadCount = 0;
-  let tabSwitchAttempts = 0;
-  const POST_RELOAD_GRACE = 2500;
 
   function recentlyReloaded() {
     try {
@@ -188,7 +116,7 @@
 
   function hasEnoughToPlay(v) {
     if (!v) return false;
-    if (v.readyState >= 3) return true; // HAVE_FUTURE_DATA: enough to start
+    if (v.readyState >= 3) return true;
     return bufferedAhead(v) >= 1;
   }
 
@@ -204,13 +132,6 @@
     return p.classList.contains('playing-mode') || p.classList.contains('buffering-mode');
   }
 
-  // Fake-buffer / anti-adblock: only while a watch page is first loading or
-  // just visited. Once playback is confirmed, this check is off — seeking,
-  // arrow keys, and mid-video buffers must not trigger it. Ad detection stays
-  // on for the whole session.
-  const CACHED_PLAY_GRACE = 500;
-  const CACHED_PLAY_GRACE_RESUMED = 4000;
-  const TAB_WAKE_GRACE = 4000;
   let bufferWatchActive = false;
   let cacheStallArmed = false;
   let cacheStallSince = 0;
@@ -225,6 +146,7 @@
 
   function startBufferWatch(why) {
     bufferWatchActive = true;
+    reloadCount = 0;
     resetCacheStall();
     LOG('Buffer watch on —', why);
   }
@@ -282,103 +204,58 @@
     if (Date.now() - cacheStallSince >= cacheStallGrace) {
       LOG('Video cached but not playing after', cacheStallGrace, 'ms — forcing reload');
       stopBufferWatch('reload');
-      handleAd('cached_not_playing');
+      reloadForBuffer();
     }
   }
 
-  function handleAd(trigger) {
+  function reloadForBuffer() {
     if (reloadPending) return;
     if (recentlyReloaded()) return;
     const now = Date.now();
-    if (now - lastAdCheck < RELOAD_COOLDOWN) return;
-    lastAdCheck = now;
+    if (now - lastReloadCheck < RELOAD_COOLDOWN) return;
+    lastReloadCheck = now;
 
-    const adInfo = captureAdInfo();
-    adInfo.trigger = trigger || 'ad';
-    if (adInfo.trigger === 'cached_not_playing') {
-      LOG('Cached but not playing', 'videoTime:', adInfo.videoTime);
-    } else {
-      LOG('Ad detected!', adInfo.advertiser, 'videoTime:', adInfo.videoTime);
-    }
+    const info = capturePosition();
+    LOG('Cached but not playing', 'videoTime:', info.videoTime);
 
-    let t = adInfo.videoTime;
-    const vid = adInfo.videoId;
+    let t = info.videoTime;
+    const vid = info.videoId;
     if (t !== null && t > 0) {
       const v0 = document.querySelector('video');
       if (v0 && v0.duration && isFinite(v0.duration) && t > v0.duration - 10) t = 0;
     }
 
-    if (reloadCount < MAX_RELOADS) {
-      reloadCount++;
-      saveAdEvent({ ...adInfo, action: 'reloaded', reloadedAt: Date.now(), attempt: reloadCount });
-      if (t !== null && t > 0 && vid) {
-        try {
-          sessionStorage.setItem('yt-ad-reloader-time', String(t));
-          sessionStorage.setItem('yt-ad-reloader-vid', vid);
-          sessionStorage.setItem('yt-ad-reloader-reloadts', String(Date.now()));
-        } catch (e) {}
-        const url = new URL(location.href);
-        url.searchParams.set('t', t + 's');
-        LOG('Reloading to', url.toString(), '(attempt', reloadCount, ')');
-        reloadPending = true;
-        location.replace(url.toString());
-      } else {
-        LOG('No timestamp, plain reload (attempt', reloadCount, ')');
-        try { sessionStorage.setItem('yt-ad-reloader-reloadts', String(Date.now())); } catch (e) {}
-        reloadPending = true;
-        location.reload();
-      }
-    } else if (tabSwitchAttempts < 1) {
-      tabSwitchAttempts++;
-      LOG('Max reloads reached — auto tab-switch escape');
-      saveAdEvent({ ...adInfo, action: 'auto_tab_switch', reloadedAt: Date.now() });
-      reloadPending = true;
-      try { chrome.runtime.sendMessage({ type: 'escape-loop' }, (resp) => {
-        LOG('Tab-switch done:', resp);
-        reloadPending = false;
-        reloadCount = 0;
-        try { sessionStorage.setItem('yt-ad-reloader-reloadts', String(Date.now())); } catch (e) {}
-        markTabWake('tab-switch escape');
-        setTimeout(() => {
-          if (isAdPlaying()) handleAd('ad');
-        }, 1000);
-      }); } catch (e) {
-        LOG('sendMessage error:', e);
-        reloadPending = false;
-      }
+    if (reloadCount >= MAX_RELOADS) {
+      LOG('Max reloads reached — not redirecting, stopping');
+      saveEvent({ ...info, action: 'stopped', reloadedAt: Date.now(), attempt: reloadCount });
+      reloadPending = false;
+      return;
+    }
+
+    reloadCount++;
+    saveEvent({ ...info, action: 'reloaded', reloadedAt: Date.now(), attempt: reloadCount });
+    try { sessionStorage.setItem('yt-ad-reloader-reloadts', String(Date.now())); } catch (e) {}
+    reloadPending = true;
+
+    if (t !== null && t > 0 && vid) {
+      try {
+        sessionStorage.setItem('yt-ad-reloader-time', String(t));
+        sessionStorage.setItem('yt-ad-reloader-vid', vid);
+      } catch (e) {}
+      const url = new URL(location.href);
+      url.searchParams.set('t', t + 's');
+      LOG('Reloading to', url.toString(), '(attempt', reloadCount, ')');
+      location.replace(url.toString());
     } else {
-      // Strategy 3: Redirect to yout-ube.com
-      if (vid) {
-        const youtUrl = 'https://www.yout-ube.com/watch?v=' + vid + (t > 0 ? '&t=' + t + 's' : '') + '&loop=0&autoplay=1';
-        LOG('All strategies exhausted, redirecting to yout-ube.com:', youtUrl);
-        saveAdEvent({ ...adInfo, action: 'redirected_to_yout_ube', reloadedAt: Date.now() });
-        reloadPending = true;
-        location.replace(youtUrl);
-      } else {
-        LOG('No video ID, waiting for ad to finish');
-        reloadPending = false;
-        reloadCount = 0;
-      }
+      LOG('No timestamp, plain reload (attempt', reloadCount, ')');
+      location.reload();
     }
   }
 
-  // Reset reload count when an ad-free page loads
-  setInterval(() => {
-    if (!isAdPlaying()) reloadCount = 0;
-  }, 2000);
-
-  // When the tab regains focus after being backgrounded / hibernated, reset
-  // the reload counter and re-evaluate ads only. Cached-not-playing must wait
-  // for the decoder to wake; a full buffer with a frozen playhead is normal
-  // for a few seconds after tab restore.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      reloadCount = 0;
       markTabWake('tab visible');
       startBufferWatch('page visit');
-      setTimeout(() => {
-        if (isAdPlaying()) handleAd('ad');
-      }, 500);
     }
   });
 
@@ -397,7 +274,6 @@
     startBufferWatch('popstate');
   });
 
-  // ---- Post-reload: seek to saved time ----
   function restoreAfterReload() {
     try {
       const savedTime = sessionStorage.getItem('yt-ad-reloader-time');
@@ -433,7 +309,6 @@
               LOG('Restored to', Math.floor(v.currentTime), 's');
               sessionStorage.removeItem('yt-ad-reloader-time');
               sessionStorage.removeItem('yt-ad-reloader-vid');
-              // Leave no t= in the address bar: copied/reopened links start at 0.
               try {
                 const clean = new URL(location.href);
                 if (clean.searchParams.has('t')) {
@@ -455,24 +330,21 @@
     } catch (e) { LOG('restore error', e); }
   }
 
-  // ---- Main loop ----
   function init() {
     if (document.wasDiscarded) markTabWake('discarded-tab restore');
     startBufferWatch('page load');
     restoreAfterReload();
 
     const observer = new MutationObserver(() => {
-      if (isAdPlaying()) handleAd('ad');
-      else checkCachedButNotPlaying();
+      checkCachedButNotPlaying();
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
     setInterval(() => {
-      if (isAdPlaying()) handleAd('ad');
-      else checkCachedButNotPlaying();
+      checkCachedButNotPlaying();
     }, CHECK_INTERVAL);
 
-    LOG('Initialized. Watching for ads and cached-but-not-playing stalls...');
+    LOG('Initialized. Watching for cached-but-not-playing stalls...');
   }
 
   if (document.readyState === 'loading') {
