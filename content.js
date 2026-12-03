@@ -8,7 +8,7 @@
   const MAX_HISTORY = 1000;
   const CHECK_INTERVAL = 150;
   const RELOAD_COOLDOWN = 1200;
-  const MAX_RELOADS = 3;
+  const MAX_RELOADS = 5;
   const POST_RELOAD_GRACE = 2500;
   const CACHED_PLAY_GRACE = 500;
   const CACHED_PLAY_GRACE_RESUMED = 4000;
@@ -626,9 +626,21 @@
     if (document.wasDiscarded) {
       markTabWake('discarded-tab restore');
     }
+    function waitForVideo() {
+      const video = getMainVideo();
 
-    startBufferWatch('page load');
-    restoreAfterReload();
+      if (video) {
+        LOG('Video detected — starting buffer watch');
+
+        startBufferWatch('video ready');
+        restoreAfterReload();
+        return;
+      }
+
+      setTimeout(waitForVideo, 500);
+    }
+
+    waitForVideo();
 
     const observer = new MutationObserver(() => {
       checkCachedButNotPlaying();
