@@ -1,91 +1,224 @@
-// Popup logic for YouTube Ad Reloader
+
+'use strict';
+
 document.addEventListener('DOMContentLoaded', () => {
   const listEl = document.getElementById('list');
   const countEl = document.getElementById('count');
-  const statsEl = document.getElementById('stats');
+  const incidentCountEl = document.getElementById('incidentCount');
+  const incidentStatusEl = document.getElementById('incidentStatus');
 
-  function load() {
-    chrome.storage.local.get('ad_history', (data) => {
-      const history = data.ad_history || [];
-      countEl.textContent = history.length + ' ads';
-      if (history.length === 0) {
-        listEl.innerHTML = '<div class="empty">No ads recorded yet.</div>';
-        statsEl.textContent = '';
-        return;
-      }
+  let currentHistory = [];
 
-      // Stats
-      const advertisers = {};
-      let totalReloads = 0;
-      history.forEach(e => {
-        const a = e.advertiser || 'Unknown';
-        advertisers[a] = (advertisers[a] || 0) + 1;
-        if (e.action === 'reloaded') totalReloads++;
-      });
-      const topAdv = Object.entries(advertisers).sort((a,b) => b[1]-a[1]).slice(0,3).map(([k,v]) => `${k} (${v})`).join(', ');
-      statsEl.textContent = `Reloads: ${totalReloads} | Top advertisers: ${topAdv}`;
-
-      // Render list
-      listEl.innerHTML = history.map(e => {
-        const d = new Date(e.ts);
-        const timeStr = d.toLocaleString();
-        const videoTitle = (e.videoTitle || 'Unknown video').slice(0, 60);
-        const adv = e.advertiser || 'Unknown advertiser';
-        const badge = e.action === 'reloaded'
-          ? '<span class="badge reload">reloaded</span>'
-          : '<span class="badge skip">skipped</span>';
-        const meta = [];
-        if (e.videoTime !== null) meta.push(`at ${e.videoTime}s`);
-        if (e.adDuration) meta.push(`${e.adDuration}s ad`);
-        if (e.skipAvailable) meta.push(`skip: ${e.skipButtonText || 'yes'}`);
-        return `<div class="entry">
-          <div class="row1"><span class="adv">${esc(adv)}${badge}</span><span class="time">${timeStr}</span></div>
-          <div class="video">${esc(videoTitle)}</div>
-          <div class="meta">${meta.join(' · ')}</div>
-        </div>`;
-      }).join('');
-    });
+  function esc(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function load() {
+    chrome.storage.local.get(
+      {
+        ad_history: [],
+        buffer_incident_count: 0,
+        buffer_incident_active: false
+      },
+      (data) => {
+        if (chrome.runtime.lastError) {
+          console.error(
+            '[YT-BufferReload] Storage error:',
+            chrome.runtime.lastError
+          );
+          return;
+        }
+
+        const history = Array.isArray(data.ad_history)
+          ? data.ad_history
+          : [];
+
+        currentHistory = history;
+
+        renderStats(data, history);
+        renderHistory(history);
+      }
+    );
+  }
+
+  function renderStats(data, history) {
+    incidentCountEl.textContent =
+      Number(data.buffer_incident_count) || 0;
+
+    const active = data.buffer_incident_active === true;
+
+    incidentStatusEl.textContent = active
+      ? 'Active'
+      : 'No active incident';
+
+    incidentStatusEl.style.color = active
+      ? '#ff7777'
+      : '#9bea9b';
+
+    countEl.textContent =
+      history.length + (history.length === 1 ? ' event' : ' events');
+  }
+
+  function renderHistory(history) {
+    if (history.length === 0) {
+      listEl.innerHTML =
+        '<div class="empty">No buffer reloads recorded yet.</div>';
+      return;
+    }
+
+    listEl.innerHTML = history.map(event => {
+      const date = new Date(event.ts || Date.now());
+      const timeString = date.toLocaleString();
+
+      const title = esc(event.videoTitle || 'Unknown video');
+      const action = event.action || 'unknown';
+
+      const badge = action === 'reloaded'
+        ? '<span class="badge reload">Reloaded</span>'
+        : action === 'stopped'
+          ? '<span class="badge stopped">Stopped</span>'
+          : '';
+
+      const meta = [];
+
+      if (event.videoTime !== null &&
+          event.videoTime !== undefined) {
+        meta.push(`Video position: ${esc(event.videoTime)}s`);
+      }
+
+      if (event.attempt !== undefined) {
+        meta.push(`Attempt: ${esc(event.attempt)}`);
+      }
+
+      if (event.trigger) {
+        meta.push(`Trigger: ${esc(event.trigger)}`);
+      }
+
+      if (event.reloadedAt) {
+        meta.push(
+          `Reloaded at: ${new Date(event.reloadedAt).toLocaleTimeString()}`
+        );
+      }
+
+      const videoUrl = event.pageUrl
+        ? `<a href="${esc(event.pageUrl)}" target="_blank"
+             style="color:#aaa;text-decoration:none">Open video ↗</a>`
+        : '';
+
+      return `
+        <div class="entry">
+          <div class="row1">
+            <span class="title">${title}${badge}</span>
+            <span class="time">${esc(timeString)}</span>
+          </div>
+
+          <div class="video">
+            ${videoUrl}
+          </div>
+
+          <div class="meta">
+            ${meta.join(' · ')}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
 
   // Export JSON
   document.getElementById('export').addEventListener('click', () => {
-    chrome.storage.local.get('ad_history', (data) => {
-      const blob = new Blob([JSON.stringify(data.ad_history || [], null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'yt-ad-history-' + new Date().toISOString().slice(0,10) + '.json';
-      a.click();
-      URL.revokeObjectURL(url);
-    });
+    const blob = new Blob(
+      [JSON.stringify(currentHistory, null, 2)],
+      { type: 'application/json' }
+    );
+
+    download(
+      blob,
+      'yt-buffer-history-' +
+      new Date().toISOString().slice(0, 10) +
+      '.json'
+    );
   });
 
   // Export CSV
   document.getElementById('exportCsv').addEventListener('click', () => {
-    chrome.storage.local.get('ad_history', (data) => {
-      const history = data.ad_history || [];
-      const headers = ['timestamp', 'advertiser', 'videoTitle', 'videoId', 'videoTime', 'adDuration', 'action', 'pageUrl'];
-      const rows = history.map(e => headers.map(h => {
-        const v = e[h] !== undefined ? e[h] : '';
-        return '"' + String(v).replace(/"/g, '""') + '"';
-      }).join(','));
-      const csv = headers.join(',') + '\n' + rows.join('\n');
-      const blob = new Blob([csv], { type: 'text/csv' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'yt-ad-history-' + new Date().toISOString().slice(0,10) + '.csv';
-      a.click();
-      URL.revokeObjectURL(url);
+    const headers = [
+      'ts',
+      'videoTitle',
+      'videoId',
+      'videoTime',
+      'action',
+      'attempt',
+      'trigger',
+      'pageUrl',
+      'reloadedAt'
+    ];
+
+    const rows = currentHistory.map(event =>
+      headers.map(header => {
+        const value = event[header] ?? '';
+        return '"' + String(value).replace(/"/g, '""') + '"';
+      }).join(',')
+    );
+
+    const csv =
+      headers.join(',') + '\n' +
+      rows.join('\n');
+
+    const blob = new Blob(
+      [csv],
+      { type: 'text/csv;charset=utf-8;' }
+    );
+
+    download(
+      blob,
+      'yt-buffer-history-' +
+      new Date().toISOString().slice(0, 10) +
+      '.csv'
+    );
+  });
+
+  function download(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+
+    a.href = url;
+    a.download = filename;
+    a.click();
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Clear history only. Does not reset the incident counter.
+  document.getElementById('clear').addEventListener('click', () => {
+    if (!confirm('Clear all buffer reload history?')) return;
+
+    chrome.storage.local.set({ ad_history: [] }, () => {
+      if (chrome.runtime.lastError) {
+        console.error(chrome.runtime.lastError);
+        return;
+      }
+
+      currentHistory = [];
+      load();
     });
   });
 
-  // Clear all
-  document.getElementById('clear').addEventListener('click', () => {
-    if (confirm('Clear all ad history?')) {
-      chrome.storage.local.set({ ad_history: [] }, load);
+  // Live updates
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (
+      area === 'local' &&
+      (
+        changes.ad_history ||
+        changes.buffer_incident_count ||
+        changes.buffer_incident_active
+      )
+    ) {
+      load();
     }
   });
 

@@ -1,45 +1,226 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>YT Ad Reloader — History</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Buffer Reload History</title>
+
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body { width: 420px; max-height: 600px; font-family: -apple-system, sans-serif; background: #1a1a1a; color: #eee; font-size: 13px; }
-  header { padding: 12px 16px; background: #222; border-bottom: 1px solid #333; display: flex; justify-content: space-between; align-items: center; }
-  header h1 { font-size: 15px; font-weight: 600; }
-  header span { font-size: 11px; color: #888; }
-  .actions { padding: 8px 16px; display: flex; gap: 8px; border-bottom: 1px solid #333; }
-  .actions button { padding: 4px 10px; background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; cursor: pointer; font-size: 12px; }
-  .actions button:hover { background: #444; }
-  .actions button.danger { border-color: #a33; color: #f66; }
-  #stats { padding: 8px 16px; font-size: 12px; color: #aaa; border-bottom: 1px solid #333; }
-  #list { overflow-y: auto; max-height: 480px; }
-  .entry { padding: 10px 16px; border-bottom: 1px solid #2a2a2a; }
-  .entry:hover { background: #252525; }
-  .entry .row1 { display: flex; justify-content: space-between; margin-bottom: 4px; }
-  .entry .adv { font-weight: 600; color: #ff6b6b; }
-  .entry .time { color: #888; font-size: 11px; }
-  .entry .video { color: #aaa; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .entry .meta { color: #666; font-size: 10px; margin-top: 2px; }
-  .empty { padding: 40px 16px; text-align: center; color: #666; }
-  .badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 10px; margin-left: 6px; }
-  .badge.reload { background: #4a2; color: #fff; }
-  .badge.skip { background: #a63; color: #fff; }
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  body {
+    width: 420px;
+    max-height: 600px;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #1a1a1a;
+    color: #eee;
+    font-size: 13px;
+  }
+
+  header {
+    padding: 14px 16px;
+    background: #222;
+    border-bottom: 1px solid #333;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  header h1 {
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  header span {
+    font-size: 11px;
+    color: #aaa;
+  }
+
+  .actions {
+    padding: 10px 16px;
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid #333;
+  }
+
+  .actions button {
+    padding: 6px 10px;
+    background: #333;
+    color: #eee;
+    border: 1px solid #555;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  .actions button:hover {
+    background: #444;
+  }
+
+  .actions button.danger {
+    border-color: #a33;
+    color: #ff7777;
+  }
+
+  #stats {
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    border-bottom: 1px solid #333;
+  }
+
+  .stat {
+    background: #252525;
+    border: 1px solid #333;
+    border-radius: 5px;
+    padding: 12px;
+    text-align: center;
+  }
+
+  .stat .number {
+    font-size: 24px;
+    font-weight: 600;
+    color: #fff;
+  }
+
+  .stat .label {
+    font-size: 11px;
+    color: #999;
+    margin-top: 5px;
+  }
+
+  #incidentStatus {
+    font-size: 17px;
+    font-weight: 600;
+    padding: 4px 0;
+  }
+
+  #list {
+    overflow-y: auto;
+    max-height: 410px;
+  }
+
+  .entry {
+    padding: 12px 16px;
+    border-bottom: 1px solid #2a2a2a;
+  }
+
+  .entry:hover {
+    background: #252525;
+  }
+
+  .row1 {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 5px;
+  }
+
+  .entry .title {
+    font-weight: 600;
+    color: #eee;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 260px;
+  }
+
+  .entry .time {
+    color: #888;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .entry .video {
+    color: #aaa;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .entry .meta {
+    color: #777;
+    font-size: 10px;
+    margin-top: 5px;
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    margin-left: 6px;
+  }
+
+  .badge.reload {
+    background: #28552d;
+    color: #9bea9b;
+  }
+
+  .badge.stopped {
+    background: #633c20;
+    color: #ffc18a;
+  }
+
+  .empty {
+    padding: 45px 16px;
+    text-align: center;
+    color: #777;
+  }
+
+  footer {
+    padding: 8px 16px;
+    background: #222;
+    border-top: 1px solid #333;
+    color: #777;
+    font-size: 10px;
+    text-align: center;
+  }
 </style>
 </head>
+
 <body>
+
 <header>
-  <h1>Ad History</h1>
-  <span id="count">0 ads</span>
+  <h1>Buffer Incident History</h1>
+  <span id="count">0 events</span>
 </header>
+
 <div class="actions">
   <button id="export">Export JSON</button>
   <button id="exportCsv">Export CSV</button>
-  <button id="clear" class="danger">Clear All</button>
+  <button id="clear" class="danger">Clear History</button>
 </div>
-<div id="stats"></div>
-<div id="list"><div class="empty">No ads recorded yet.</div></div>
+
+<div id="stats">
+  <div class="stat">
+    <div class="number" id="incidentCount">0</div>
+    <div class="label">Total Buffer Incidents</div>
+  </div>
+
+  <div class="stat">
+    <div id="incidentStatus">No active incident</div>
+    <div class="label">Current Status</div>
+  </div>
+</div>
+
+<div id="list">
+  <div class="empty">No buffer reloads recorded yet.</div>
+</div>
+
+<footer>
+  YouTube Buffer Reload
+</footer>
+
 <script src="popup.js"></script>
+
 </body>
 </html>
